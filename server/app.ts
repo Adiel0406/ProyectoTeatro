@@ -20,6 +20,7 @@ import {
   registrationSchema,
   reservationSchema,
   showStatusSchema,
+  toBoliviaDateKey,
   workshopApplicationSchema,
 } from "./schemas.ts";
 import { createOpaqueToken, hashPassword, hashToken, verifyPassword } from "./security.ts";
@@ -769,6 +770,35 @@ export function createApp(prisma: PrismaClient, webOrigin: string) {
     response.status(201).json({ code, expiresAt });
   });
 
+  function normalizeVenueName(value: string): string {
+    return value.trim().replace(/\s+/g, " ").toLowerCase();
+  }
+
+  async function findVenueScheduleConflict(
+    client: Prisma.TransactionClient | PrismaClient,
+    venue: string,
+    startsAt: Date,
+    endsAt: Date,
+  ) {
+    const venueNormalized = normalizeVenueName(venue);
+    const overlapping = await client.performance.findMany({
+      where: {
+        endsAt: { gt: startsAt },
+        startsAt: { lt: endsAt },
+      },
+      select: { id: true, startsAt: true, endsAt: true, venue: true, show: { select: { title: true } } },
+    });
+    return overlapping.find((item) => normalizeVenueName(item.venue) === venueNormalized) ?? null;
+  }
+
+  function formatConflictMessage(
+    venue: string,
+    conflicting: { startsAt: Date; endsAt: Date; show: { title: string } },
+  ): string {
+    const fmt = new Intl.DateTimeFormat("es-BO", { dateStyle: "medium", timeStyle: "short" });
+    return `La sala "${venue}" ya tiene una función de "${conflicting.show.title}" el mismo día en ese horario (${fmt.format(conflicting.startsAt)} a ${fmt.format(conflicting.endsAt)}). Elige otra sala, otro día u otro horario.`;
+  }
+
   async function createPerformance(
     transaction: Prisma.TransactionClient,
     showId: string,
@@ -783,20 +813,10 @@ export function createApp(prisma: PrismaClient, webOrigin: string) {
     const startsAt = new Date(input.startsAt);
     const endsAt = new Date(startsAt.getTime() + duration * 60_000);
 
-    // Verificar choque de horario y sala
-    const venueNormalized = input.venue.trim().toLowerCase();
-    const conflicting = await transaction.performance.findFirst({
-      where: {
-        endsAt: { gt: startsAt },
-        startsAt: { lt: endsAt },
-      },
-      select: { id: true, startsAt: true, endsAt: true, venue: true, show: { select: { title: true } } },
-    });
-    if (conflicting && conflicting.venue.trim().toLowerCase() === venueNormalized) {
-      const fmt = new Intl.DateTimeFormat("es-BO", { dateStyle: "medium", timeStyle: "short" });
-      throw new Error(
-        `La sala "${input.venue}" ya tiene una función de "${conflicting.show.title}" programada de ${fmt.format(conflicting.startsAt)} a ${fmt.format(conflicting.endsAt)}. Elige otra sala u otro horario.`,
-      );
+    // Verificar choque de sala, día y horario
+    const conflicting = await findVenueScheduleConflict(transaction, input.venue, startsAt, endsAt);
+    if (conflicting) {
+      throw new Error(formatConflictMessage(input.venue, conflicting));
     }
 
     const performance = await transaction.performance.create({
@@ -870,7 +890,7 @@ export function createApp(prisma: PrismaClient, webOrigin: string) {
     }
   });
 
-  // Endpoint para verificar conflicto de sala/horario en tiempo real
+  // Endpoint para verificar conflicto de sala/día/horario y fecha válida en tiempo real
   api.get("/admin/performances/check-conflict", requireAuth, requireAdmin, async (request, response) => {
     const { startsAt, venue, duration } = request.query as Record<string, string>;
     if (!startsAt || !venue || !duration) {
@@ -883,20 +903,23 @@ export function createApp(prisma: PrismaClient, webOrigin: string) {
       response.json({ conflict: false });
       return;
     }
-    const end = new Date(start.getTime() + durationMin * 60_000);
-    const venueNormalized = venue.trim().toLowerCase();
-    const conflicting = await prisma.performance.findFirst({
-      where: {
-        endsAt: { gt: start },
-        startsAt: { lt: end },
-      },
-      select: { startsAt: true, endsAt: true, venue: true, show: { select: { title: true } } },
-    });
-    if (conflicting && conflicting.venue.trim().toLowerCase() === venueNormalized) {
-      const fmt = new Intl.DateTimeFormat("es-BO", { dateStyle: "medium", timeStyle: "short" });
+    const todayKey = toBoliviaDateKey(new Date());
+    const targetKey = toBoliviaDateKey(start);
+    if (targetKey <= todayKey) {
       response.json({
         conflict: true,
-        message: `La sala "${venue}" ya tiene la función "${conflicting.show.title}" de ${fmt.format(conflicting.startsAt)} a ${fmt.format(conflicting.endsAt)}.`,
+        message: targetKey === todayKey
+          ? "La fecha de la función no puede ser hoy. Debe programarse a partir de mañana."
+          : "La fecha de la función no puede ser anterior a hoy. Debe programarse a partir de mañana.",
+      });
+      return;
+    }
+    const end = new Date(start.getTime() + durationMin * 60_000);
+    const conflicting = await findVenueScheduleConflict(prisma, venue, start, end);
+    if (conflicting) {
+      response.json({
+        conflict: true,
+        message: formatConflictMessage(venue, conflicting),
       });
       return;
     }

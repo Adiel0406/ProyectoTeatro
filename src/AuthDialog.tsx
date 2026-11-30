@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiRequest, type AuthUser } from "./api.ts";
+import {
+  filterAccessCodeInput,
+  filterDigitsOnly,
+  filterPasswordInput,
+  validateAccessCode,
+  validateCi,
+  validatePassword,
+} from "./fieldValidation.ts";
 
 export function AuthDialog({
   onClose,
@@ -15,6 +23,16 @@ export function AuthDialog({
   const [showPassword, setShowPassword] = useState(false);
   const [accessCode, setAccessCode] = useState("");
   const [showAccessCodeField, setShowAccessCodeField] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<{
+    ci?: string;
+    password?: string;
+    accessCode?: string;
+  }>({});
+  const [touched, setTouched] = useState<{
+    ci?: boolean;
+    password?: boolean;
+    accessCode?: boolean;
+  }>({});
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -32,34 +50,76 @@ export function AuthDialog({
     setPassword("");
     setAccessCode("");
     setShowAccessCodeField(false);
+    setFieldErrors({});
+    setTouched({});
+  };
+
+  const handleCiChange = (raw: string) => {
+    const filtered = filterDigitsOnly(raw, 15);
+    setCi(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, ci: filtered.rejectionReason }));
+    } else if (touched.ci) {
+      setFieldErrors((prev) => ({ ...prev, ci: validateCi(filtered.value) }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, ci: "" }));
+    }
+  };
+
+  const handlePasswordChange = (raw: string) => {
+    const filtered = filterPasswordInput(raw, 128);
+    setPassword(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, password: filtered.rejectionReason }));
+    } else if (touched.password) {
+      setFieldErrors((prev) => ({ ...prev, password: validatePassword(filtered.value) }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, password: "" }));
+    }
+  };
+
+  const handleAccessCodeChange = (raw: string) => {
+    const filtered = filterAccessCodeInput(raw, 64);
+    setAccessCode(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, accessCode: filtered.rejectionReason }));
+    } else if (touched.accessCode) {
+      setFieldErrors((prev) => ({ ...prev, accessCode: validateAccessCode(filtered.value) }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, accessCode: "" }));
+    }
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setSubmitting(true);
     setFeedback("");
 
-    // Validación previa amigable
-    const cleanedCi = ci.trim();
-    if (!/^\d{5,15}$/.test(cleanedCi)) {
-      setFeedback("La cédula de identidad debe contener entre 5 y 15 dígitos numéricos.");
-      setSubmitting(false);
+    const ciError = validateCi(ci);
+    const passwordError = validatePassword(password);
+    const accessCodeError = isRegistering && showAccessCodeField
+      ? validateAccessCode(accessCode)
+      : "";
+
+    setTouched({ ci: true, password: true, accessCode: isRegistering && showAccessCodeField });
+    setFieldErrors({
+      ci: ciError,
+      password: passwordError,
+      accessCode: accessCodeError,
+    });
+
+    if (ciError || passwordError || accessCodeError) {
+      setFeedback("Corrige los campos marcados antes de continuar.");
       return;
     }
 
-    if (isRegistering && password.length < 8) {
-      setFeedback("La contraseña debe tener un mínimo de 8 caracteres.");
-      setSubmitting(false);
-      return;
-    }
-
+    setSubmitting(true);
     try {
       const result = await apiRequest<{ user: AuthUser }>(
         isRegistering ? "/auth/register" : "/auth/login",
         {
           method: "POST",
           body: JSON.stringify({
-            ci: cleanedCi,
+            ci: ci.trim(),
             password,
             ...(isRegistering && accessCode.trim()
               ? { accessCode: accessCode.trim() }
@@ -136,7 +196,7 @@ export function AuthDialog({
         </div>
 
         {/* Formulario */}
-        <form className="auth-form-pro" onSubmit={(event) => void submit(event)}>
+        <form className="auth-form-pro" noValidate onSubmit={(event) => void submit(event)}>
           {/* Campo Cédula de Identidad */}
           <div className="auth-field-group">
             <label htmlFor="auth-ci" className="auth-field-label">
@@ -160,10 +220,19 @@ export function AuthDialog({
                 placeholder="Ej. 8492012"
                 required
                 value={ci}
-                onChange={(event) => setCi(event.target.value.replace(/\D/g, ""))}
+                aria-invalid={Boolean(fieldErrors.ci)}
+                aria-describedby={fieldErrors.ci ? "auth-ci-alert" : undefined}
+                onChange={(event) => handleCiChange(event.target.value)}
+                onBlur={() => {
+                  setTouched((prev) => ({ ...prev, ci: true }));
+                  setFieldErrors((prev) => ({ ...prev, ci: validateCi(ci) }));
+                }}
                 className="auth-input"
               />
             </div>
+            {fieldErrors.ci && (
+              <p id="auth-ci-alert" className="field-alert" role="alert">{fieldErrors.ci}</p>
+            )}
           </div>
 
           {/* Campo Contraseña */}
@@ -187,12 +256,18 @@ export function AuthDialog({
                 id="auth-password"
                 type={showPassword ? "text" : "password"}
                 autoComplete={isRegistering ? "new-password" : "current-password"}
-                minLength={isRegistering ? 8 : undefined}
+                minLength={8}
                 maxLength={128}
                 placeholder="Ingresa tu contraseña"
                 required
                 value={password}
-                onChange={(event) => setPassword(event.target.value)}
+                aria-invalid={Boolean(fieldErrors.password)}
+                aria-describedby={fieldErrors.password ? "auth-password-alert" : undefined}
+                onChange={(event) => handlePasswordChange(event.target.value)}
+                onBlur={() => {
+                  setTouched((prev) => ({ ...prev, password: true }));
+                  setFieldErrors((prev) => ({ ...prev, password: validatePassword(password) }));
+                }}
                 className="auth-input"
               />
               <button
@@ -215,6 +290,9 @@ export function AuthDialog({
                 )}
               </button>
             </div>
+            {fieldErrors.password && (
+              <p id="auth-password-alert" className="field-alert" role="alert">{fieldErrors.password}</p>
+            )}
           </div>
 
           {/* Opcional: Código de Administrador para registro */}
@@ -249,10 +327,19 @@ export function AuthDialog({
                       maxLength={64}
                       placeholder="Pega el código de 32 o 64 caracteres"
                       value={accessCode}
-                      onChange={(event) => setAccessCode(event.target.value)}
+                      aria-invalid={Boolean(fieldErrors.accessCode)}
+                      aria-describedby={fieldErrors.accessCode ? "auth-access-code-alert" : undefined}
+                      onChange={(event) => handleAccessCodeChange(event.target.value)}
+                      onBlur={() => {
+                        setTouched((prev) => ({ ...prev, accessCode: true }));
+                        setFieldErrors((prev) => ({ ...prev, accessCode: validateAccessCode(accessCode) }));
+                      }}
                       className="auth-input"
                     />
                   </div>
+                  {fieldErrors.accessCode && (
+                    <p id="auth-access-code-alert" className="field-alert" role="alert">{fieldErrors.accessCode}</p>
+                  )}
                 </div>
               )}
             </div>

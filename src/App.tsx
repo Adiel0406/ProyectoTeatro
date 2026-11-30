@@ -24,6 +24,13 @@ import obra4 from "../assets/image/obra 4.jpg";
 import { useScrollReveal } from "./useScrollReveal.ts";
 import { useOffline } from "./useOffline.ts";
 import { MAIN_PAGES, type AppPage, type MainPage } from "./mainPages.ts";
+import {
+  filterEmailInput,
+  filterPersonNameInput,
+  filterSafeTextInput,
+  validateEmail,
+  validatePersonName,
+} from "./fieldValidation.ts";
 
 // ─── Registro del Service Worker ─────────────────────────────────────────────
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
@@ -126,6 +133,7 @@ function App({ page }: { page: AppPage }) {
   const [loading, setLoading] = useState(true);
   const [catalogError, setCatalogError] = useState("");
   const [search, setSearch] = useState("");
+  const [searchAlert, setSearchAlert] = useState("");
   const [genre, setGenre] = useState<Genre | "all">("all");
   const [selectedShow, setSelectedShow] = useState<Show | null>(null);
   const [selectedWorkshop, setSelectedWorkshop] = useState<Workshop | null>(null);
@@ -520,16 +528,28 @@ function App({ page }: { page: AppPage }) {
             aside={"Elige una historia.\nNosotros ponemos el escenario."}
           />
           <div className="filters" aria-label="Filtros de cartelera">
-            <label className="search-field">
-              <span className="visually-hidden">Buscar obras</span>
-              <span className="search-field__icon" aria-hidden="true">⌕</span>
-              <input
-                type="search"
-                placeholder="Buscar obra o dramaturgia..."
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            </label>
+            <div className="search-field-group">
+              <label className="search-field">
+                <span className="visually-hidden">Buscar obras</span>
+                <span className="search-field__icon" aria-hidden="true">⌕</span>
+                <input
+                  type="search"
+                  maxLength={100}
+                  placeholder="Buscar obra o dramaturgia..."
+                  value={search}
+                  aria-invalid={Boolean(searchAlert)}
+                  aria-describedby={searchAlert ? "catalog-search-alert" : undefined}
+                  onChange={(event) => {
+                    const filtered = filterSafeTextInput(event.target.value, 100);
+                    setSearch(filtered.value);
+                    setSearchAlert(filtered.rejectionReason);
+                  }}
+                />
+              </label>
+              {searchAlert && (
+                <p id="catalog-search-alert" className="field-alert" role="alert">{searchAlert}</p>
+              )}
+            </div>
             <label className="select-field">
               <span className="visually-hidden">Filtrar por género</span>
               <select
@@ -1029,6 +1049,8 @@ function BookingDialog({
   const [preview3DOpen, setPreview3DOpen] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; email?: string }>({});
+  const [touched, setTouched] = useState<{ name?: boolean; email?: boolean }>({});
   const [feedback, setFeedback] = useState("");
   const [loadingSeats, setLoadingSeats] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -1090,8 +1112,41 @@ function BookingDialog({
     setLastSelectedSeat(code);
   };
 
+  const handleNameChange = (raw: string) => {
+    const filtered = filterPersonNameInput(raw, 100);
+    setName(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, name: filtered.rejectionReason }));
+    } else if (touched.name) {
+      setFieldErrors((prev) => ({ ...prev, name: validatePersonName(filtered.value, "tu nombre completo", 2, 100) }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, name: "" }));
+    }
+  };
+
+  const handleEmailChange = (raw: string) => {
+    const filtered = filterEmailInput(raw, 254);
+    setEmail(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, email: filtered.rejectionReason }));
+    } else if (touched.email) {
+      setFieldErrors((prev) => ({ ...prev, email: validateEmail(filtered.value) }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, email: "" }));
+    }
+  };
+
   const submitReservation = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const nameError = validatePersonName(name, "tu nombre completo", 2, 100);
+    const emailError = validateEmail(email);
+    setTouched({ name: true, email: true });
+    setFieldErrors({ name: nameError, email: emailError });
+
+    if (nameError || emailError) {
+      setFeedback("Revisa las alertas en tus datos antes de confirmar la reserva.");
+      return;
+    }
     if (!performance || selectedSeats.length === 0) {
       setFeedback("Selecciona al menos una butaca disponible.");
       return;
@@ -1106,8 +1161,8 @@ function BookingDialog({
         method: "POST",
         body: JSON.stringify({
           performanceId,
-          name,
-          email,
+          name: name.trim(),
+          email: email.trim(),
           seatCodes: selectedSeats,
         }),
       });
@@ -1172,7 +1227,7 @@ function BookingDialog({
             <h2 id="booking-title">Elige tus <em>butacas.</em></h2>
             <p className="booking-show">{show.title}</p>
           </div>
-          <form onSubmit={(event) => void submitReservation(event)}>
+          <form noValidate onSubmit={(event) => void submitReservation(event)}>
             <label className="booking-select-label" htmlFor="performance-select">Función</label>
             <select
               className="booking-select"
@@ -1260,8 +1315,17 @@ function BookingDialog({
                   maxLength={100}
                   required
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  aria-invalid={Boolean(fieldErrors.name)}
+                  aria-describedby={fieldErrors.name ? "booking-name-alert" : undefined}
+                  onChange={(event) => handleNameChange(event.target.value)}
+                  onBlur={() => {
+                    setTouched((prev) => ({ ...prev, name: true }));
+                    setFieldErrors((prev) => ({ ...prev, name: validatePersonName(name, "tu nombre completo", 2, 100) }));
+                  }}
                 />
+                {fieldErrors.name && (
+                  <p id="booking-name-alert" className="field-alert" role="alert">{fieldErrors.name}</p>
+                )}
               </label>
               <label>
                 Correo electrónico
@@ -1271,8 +1335,17 @@ function BookingDialog({
                   maxLength={254}
                   required
                   value={email}
-                  onChange={(event) => setEmail(event.target.value)}
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  aria-describedby={fieldErrors.email ? "booking-email-alert" : undefined}
+                  onChange={(event) => handleEmailChange(event.target.value)}
+                  onBlur={() => {
+                    setTouched((prev) => ({ ...prev, email: true }));
+                    setFieldErrors((prev) => ({ ...prev, email: validateEmail(email) }));
+                  }}
                 />
+                {fieldErrors.email && (
+                  <p id="booking-email-alert" className="field-alert" role="alert">{fieldErrors.email}</p>
+                )}
               </label>
             </div>
             {feedback && <p className="form-feedback" role="alert">{feedback}</p>}

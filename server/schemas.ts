@@ -1,9 +1,17 @@
 import { z } from "zod";
 
+const PERSON_NAME_REGEX = /^[\p{L}\s'.-]+$/u;
+
 export const reservationSchema = z.object({
   performanceId: z.string().uuid(),
-  name: z.string().trim().min(2).max(100),
-  email: z.string().trim().email().max(254).transform((email) => email.toLowerCase()),
+  name: z
+    .string()
+    .trim()
+    .min(2, "El nombre debe tener al menos 2 caracteres.")
+    .max(100, "El nombre no puede superar los 100 caracteres.")
+    .regex(PERSON_NAME_REGEX, "El nombre solo puede contener letras, espacios, guiones o puntos.")
+    .refine((value) => (value.match(/\p{L}/gu)?.length ?? 0) >= 2, "El nombre debe incluir al menos 2 letras."),
+  email: z.string().trim().email("Ingresa un correo electrónico válido.").max(254).transform((email) => email.toLowerCase()),
   seatCodes: z
     .array(z.string().regex(/^[A-F][1-8]$/))
     .min(1)
@@ -20,9 +28,26 @@ export const reservationSchema = z.object({
 
 export const workshopApplicationSchema = z.object({
   workshopId: z.string().uuid(),
-  name: z.string().trim().min(2).max(100),
-  email: z.string().trim().email().max(254).transform((email) => email.toLowerCase()),
-  phone: z.string().trim().max(30).optional().transform((value) => value || null),
+  name: z
+    .string()
+    .trim()
+    .min(2, "El nombre debe tener al menos 2 caracteres.")
+    .max(100, "El nombre no puede superar los 100 caracteres.")
+    .regex(PERSON_NAME_REGEX, "El nombre solo puede contener letras, espacios, guiones o puntos.")
+    .refine((value) => (value.match(/\p{L}/gu)?.length ?? 0) >= 2, "El nombre debe incluir al menos 2 letras."),
+  email: z.string().trim().email("Ingresa un correo electrónico válido.").max(254).transform((email) => email.toLowerCase()),
+  phone: z
+    .string()
+    .trim()
+    .max(30, "El teléfono no puede superar los 30 caracteres.")
+    .optional()
+    .transform((value) => value || null)
+    .refine((value) => {
+      if (!value) return true;
+      if (!/^\+?[\d\s()-]{7,30}$/.test(value)) return false;
+      const digits = value.replace(/\D/g, "");
+      return digits.length >= 7 && digits.length <= 15;
+    }, "Ingresa un número de teléfono válido (entre 7 y 15 dígitos)."),
   experienceLevel: z.enum(["principiante", "intermedio", "avanzado"]).optional(),
   motivation: z.string().trim().max(500).optional().transform((value) => value || null),
 });
@@ -58,10 +83,35 @@ export const adminRoleChangeSchema = z.object({
   role: z.enum(["USER", "ADMIN"]),
 });
 
-const futureDateSchema = z.iso.datetime().refine(
-  (value) => new Date(value).getTime() > Date.now(),
-  "La función debe tener una fecha futura.",
-);
+const boliviaDateFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/La_Paz",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+export function toBoliviaDateKey(date: Date): string {
+  return boliviaDateFormatter.format(date);
+}
+
+const futureDateSchema = z.iso.datetime().superRefine((value, context) => {
+  const targetDate = new Date(value);
+  const todayKey = toBoliviaDateKey(new Date());
+  const targetKey = toBoliviaDateKey(targetDate);
+  if (targetKey === todayKey) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "La fecha de la función no puede ser hoy. Debe programarse a partir de mañana.",
+    });
+    return;
+  }
+  if (targetKey < todayKey) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "La fecha de la función no puede ser anterior a hoy. Debe programarse a partir de mañana.",
+    });
+  }
+});
 
 const performanceFields = {
   startsAt: futureDateSchema,

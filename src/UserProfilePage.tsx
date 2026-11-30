@@ -6,6 +6,10 @@ import {
   type UserProfile,
 } from "./api.ts";
 import type { ToastTone } from "./Toast.tsx";
+import {
+  filterSafeTextInput,
+  validateBoundedText,
+} from "./fieldValidation.ts";
 
 function formatProfileDate(value: string) {
   return new Intl.DateTimeFormat("es-BO", {
@@ -22,12 +26,28 @@ export function UserProfilePage({
   notify: (message: string, tone?: ToastTone) => void;
 }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [displayName, setDisplayName] = useState("");
+  const [bio, setBio] = useState("");
+  const [favoriteQuote, setFavoriteQuote] = useState("");
+  const [profileErrors, setProfileErrors] = useState<{
+    displayName?: string;
+    bio?: string;
+    favoriteQuote?: string;
+  }>({});
+  const [profileTouched, setProfileTouched] = useState<{
+    displayName?: boolean;
+    bio?: boolean;
+    favoriteQuote?: boolean;
+  }>({});
   const [reservations, setReservations] = useState<AccountReservation[]>([]);
   const [accessEvents, setAccessEvents] = useState<UserAccessEvent[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [reviewSubmittingId, setReviewSubmittingId] = useState("");
+  const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
+  const [reviewFieldErrors, setReviewFieldErrors] = useState<Record<string, string>>({});
+  const [reviewTouched, setReviewTouched] = useState<Record<string, boolean>>({});
   const [reviewError, setReviewError] = useState("");
 
   useEffect(() => {
@@ -39,6 +59,9 @@ export function UserProfilePage({
     ])
       .then(([{ user }, history]) => {
         setProfile(user);
+        setDisplayName(user.displayName ?? "");
+        setBio(user.bio ?? "");
+        setFavoriteQuote(user.favoriteQuote ?? "");
         setReservations(history.reservations);
         setAccessEvents(history.accessEvents);
       })
@@ -48,23 +71,66 @@ export function UserProfilePage({
       .finally(() => setLoading(false));
   }, []);
 
+  const handleProfileFieldChange = (
+    field: "displayName" | "bio" | "favoriteQuote",
+    raw: string,
+    maxLength: number,
+    label: string,
+    min: number,
+    allowNewlines = false,
+  ) => {
+    const filtered = filterSafeTextInput(raw, maxLength, { allowNewlines });
+    if (field === "displayName") setDisplayName(filtered.value);
+    else if (field === "bio") setBio(filtered.value);
+    else setFavoriteQuote(filtered.value);
+
+    if (filtered.rejectionReason) {
+      setProfileErrors((prev) => ({ ...prev, [field]: filtered.rejectionReason }));
+    } else if (profileTouched[field]) {
+      setProfileErrors((prev) => ({
+        ...prev,
+        [field]: validateBoundedText(filtered.value, label, min, maxLength, false),
+      }));
+    } else {
+      setProfileErrors((prev) => ({ ...prev, [field]: "" }));
+    }
+  };
+
   const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!profile) return;
+
+    const displayNameError = validateBoundedText(displayName, "El nombre para mostrar", 2, 80, false);
+    const bioError = validateBoundedText(bio, "La biografía", 2, 500, false);
+    const quoteError = validateBoundedText(favoriteQuote, "La frase favorita", 2, 160, false);
+
+    setProfileTouched({ displayName: true, bio: true, favoriteQuote: true });
+    setProfileErrors({
+      displayName: displayNameError,
+      bio: bioError,
+      favoriteQuote: quoteError,
+    });
+
+    if (displayNameError || bioError || quoteError) {
+      setError("Revisa las alertas de los campos de tu perfil antes de guardar.");
+      return;
+    }
+
     setSaving(true);
     setError("");
-    const formData = new FormData(event.currentTarget);
-    const clean = (key: string) => String(formData.get(key) ?? "").trim() || null;
     try {
       const result = await apiRequest<{ user: UserProfile }>("/account/profile", {
         method: "PATCH",
         body: JSON.stringify({
-          displayName: clean("displayName"),
-          bio: clean("bio"),
-          favoriteQuote: clean("favoriteQuote"),
+          displayName: displayName.trim() || null,
+          bio: bio.trim() || null,
+          favoriteQuote: favoriteQuote.trim() || null,
         }),
       });
       setProfile(result.user);
+      setDisplayName(result.user.displayName ?? "");
+      setBio(result.user.bio ?? "");
+      setFavoriteQuote(result.user.favoriteQuote ?? "");
       onDisplayNameChange(result.user.displayName);
       notify("Tu perfil fue actualizado.");
     } catch (saveError) {
@@ -76,6 +142,21 @@ export function UserProfilePage({
     }
   };
 
+  const handleReviewCommentChange = (performanceId: string, raw: string) => {
+    const filtered = filterSafeTextInput(raw, 1200, { allowNewlines: true });
+    setReviewComments((prev) => ({ ...prev, [performanceId]: filtered.value }));
+    if (filtered.rejectionReason) {
+      setReviewFieldErrors((prev) => ({ ...prev, [performanceId]: filtered.rejectionReason }));
+    } else if (reviewTouched[performanceId]) {
+      setReviewFieldErrors((prev) => ({
+        ...prev,
+        [performanceId]: validateBoundedText(filtered.value, "Tu opinión", 10, 1200, true),
+      }));
+    } else {
+      setReviewFieldErrors((prev) => ({ ...prev, [performanceId]: "" }));
+    }
+  };
+
   const submitReview = async (
     event: FormEvent<HTMLFormElement>,
     performanceId: string,
@@ -83,6 +164,16 @@ export function UserProfilePage({
     event.preventDefault();
     const form = event.currentTarget;
     const formData = new FormData(form);
+    const comment = reviewComments[performanceId] ?? "";
+    const commentError = validateBoundedText(comment, "Tu opinión", 10, 1200, true);
+    setReviewTouched((prev) => ({ ...prev, [performanceId]: true }));
+    setReviewFieldErrors((prev) => ({ ...prev, [performanceId]: commentError }));
+
+    if (commentError) {
+      setReviewError("Corrige tu opinión antes de enviarla.");
+      return;
+    }
+
     setReviewSubmittingId(performanceId);
     setReviewError("");
     try {
@@ -93,7 +184,7 @@ export function UserProfilePage({
           body: JSON.stringify({
             performanceId,
             rating: Number(formData.get("rating")),
-            comment: String(formData.get("comment") ?? ""),
+            comment: comment.trim(),
           }),
         },
       );
@@ -102,6 +193,9 @@ export function UserProfilePage({
           ? { ...reservation, performance: { ...reservation.performance, review: result.review } }
           : reservation,
       ));
+      setReviewComments((prev) => ({ ...prev, [performanceId]: "" }));
+      setReviewFieldErrors((prev) => ({ ...prev, [performanceId]: "" }));
+      setReviewTouched((prev) => ({ ...prev, [performanceId]: false }));
       form.reset();
       notify("Tu opinión fue enviada de forma privada al equipo del teatro.");
     } catch (submitError) {
@@ -147,18 +241,82 @@ export function UserProfilePage({
             </p>
             <section className="admin-section" aria-labelledby="profile-editor-title">
               <h3 id="profile-editor-title" className="profile-section-title">Personaliza tu perfil</h3>
-              <form className="admin-form profile-form" onSubmit={(event) => void saveProfile(event)}>
+              <form className="admin-form profile-form" noValidate onSubmit={(event) => void saveProfile(event)}>
                 <label>
                   Nombre para mostrar
-                  <input name="displayName" maxLength={80} defaultValue={profile.displayName ?? ""} />
+                  <input
+                    name="displayName"
+                    maxLength={80}
+                    value={displayName}
+                    aria-invalid={Boolean(profileErrors.displayName)}
+                    aria-describedby={profileErrors.displayName ? "profile-display-name-alert" : undefined}
+                    onChange={(event) =>
+                      handleProfileFieldChange("displayName", event.target.value, 80, "El nombre para mostrar", 2)
+                    }
+                    onBlur={() => {
+                      setProfileTouched((prev) => ({ ...prev, displayName: true }));
+                      setProfileErrors((prev) => ({
+                        ...prev,
+                        displayName: validateBoundedText(displayName, "El nombre para mostrar", 2, 80, false),
+                      }));
+                    }}
+                  />
+                  {profileErrors.displayName && (
+                    <p id="profile-display-name-alert" className="field-alert" role="alert">
+                      {profileErrors.displayName}
+                    </p>
+                  )}
                 </label>
                 <label className="admin-form__wide">
                   Sobre mí
-                  <textarea name="bio" maxLength={500} rows={3} defaultValue={profile.bio ?? ""} />
+                  <textarea
+                    name="bio"
+                    maxLength={500}
+                    rows={3}
+                    value={bio}
+                    aria-invalid={Boolean(profileErrors.bio)}
+                    aria-describedby={profileErrors.bio ? "profile-bio-alert" : undefined}
+                    onChange={(event) =>
+                      handleProfileFieldChange("bio", event.target.value, 500, "La biografía", 2, true)
+                    }
+                    onBlur={() => {
+                      setProfileTouched((prev) => ({ ...prev, bio: true }));
+                      setProfileErrors((prev) => ({
+                        ...prev,
+                        bio: validateBoundedText(bio, "La biografía", 2, 500, false),
+                      }));
+                    }}
+                  />
+                  {profileErrors.bio && (
+                    <p id="profile-bio-alert" className="field-alert" role="alert">
+                      {profileErrors.bio}
+                    </p>
+                  )}
                 </label>
                 <label className="admin-form__wide">
                   Frase favorita
-                  <input name="favoriteQuote" maxLength={160} defaultValue={profile.favoriteQuote ?? ""} />
+                  <input
+                    name="favoriteQuote"
+                    maxLength={160}
+                    value={favoriteQuote}
+                    aria-invalid={Boolean(profileErrors.favoriteQuote)}
+                    aria-describedby={profileErrors.favoriteQuote ? "profile-quote-alert" : undefined}
+                    onChange={(event) =>
+                      handleProfileFieldChange("favoriteQuote", event.target.value, 160, "La frase favorita", 2)
+                    }
+                    onBlur={() => {
+                      setProfileTouched((prev) => ({ ...prev, favoriteQuote: true }));
+                      setProfileErrors((prev) => ({
+                        ...prev,
+                        favoriteQuote: validateBoundedText(favoriteQuote, "La frase favorita", 2, 160, false),
+                      }));
+                    }}
+                  />
+                  {profileErrors.favoriteQuote && (
+                    <p id="profile-quote-alert" className="field-alert" role="alert">
+                      {profileErrors.favoriteQuote}
+                    </p>
+                  )}
                 </label>
                 <button className="button button--gold" type="submit" disabled={saving}>
                   {saving ? "Guardando..." : "Guardar perfil"}
@@ -221,6 +379,7 @@ export function UserProfilePage({
                       ) : (
                         <form
                           className="admin-form profile-review__form"
+                          noValidate
                           onSubmit={(event) => void submitReview(event, reservation.performance.id)}
                         >
                           <label>
@@ -233,7 +392,31 @@ export function UserProfilePage({
                           </label>
                           <label className="admin-form__wide">
                             Tu opinión
-                            <textarea name="comment" minLength={10} maxLength={1200} rows={3} required />
+                            <textarea
+                              name="comment"
+                              minLength={10}
+                              maxLength={1200}
+                              rows={3}
+                              required
+                              value={reviewComments[reservation.performance.id] ?? ""}
+                              aria-invalid={Boolean(reviewFieldErrors[reservation.performance.id])}
+                              onChange={(event) =>
+                                handleReviewCommentChange(reservation.performance.id, event.target.value)
+                              }
+                              onBlur={() => {
+                                const pid = reservation.performance.id;
+                                setReviewTouched((prev) => ({ ...prev, [pid]: true }));
+                                setReviewFieldErrors((prev) => ({
+                                  ...prev,
+                                  [pid]: validateBoundedText(reviewComments[pid] ?? "", "Tu opinión", 10, 1200, true),
+                                }));
+                              }}
+                            />
+                            {reviewFieldErrors[reservation.performance.id] && (
+                              <p className="field-alert" role="alert">
+                                {reviewFieldErrors[reservation.performance.id]}
+                              </p>
+                            )}
                           </label>
                           {reviewError && <p className="form-feedback admin-form__wide" role="alert">{reviewError}</p>}
                           <button

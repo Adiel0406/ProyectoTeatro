@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiRequest, type Workshop } from "./api.ts";
+import {
+  filterEmailInput,
+  filterPersonNameInput,
+  filterPhoneInput,
+  filterSafeTextInput,
+  validateBoundedText,
+  validateEmail,
+  validatePersonName,
+  validatePhone,
+} from "./fieldValidation.ts";
 
 export function WorkshopDialog({
   workshop,
@@ -20,7 +30,20 @@ export function WorkshopDialog({
   const [motivation, setMotivation] = useState("");
   const [acceptTerms, setAcceptTerms] = useState(false);
 
-  // Estados de proceso
+  // Estados de proceso y validación por campo
+  const [fieldErrors, setFieldErrors] = useState<{
+    name?: string;
+    email?: string;
+    phone?: string;
+    motivation?: string;
+    acceptTerms?: string;
+  }>({});
+  const [touched, setTouched] = useState<{
+    name?: boolean;
+    email?: boolean;
+    phone?: boolean;
+    motivation?: boolean;
+  }>({});
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [successData, setSuccessData] = useState<{ applicationId: string } | null>(null);
@@ -35,12 +58,80 @@ export function WorkshopDialog({
     };
   }, []);
 
+  const handleNameChange = (raw: string) => {
+    const filtered = filterPersonNameInput(raw, 100);
+    setName(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, name: filtered.rejectionReason }));
+    } else if (touched.name) {
+      setFieldErrors((prev) => ({ ...prev, name: validatePersonName(filtered.value, "tu nombre completo", 2, 100) }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, name: "" }));
+    }
+  };
+
+  const handleEmailChange = (raw: string) => {
+    const filtered = filterEmailInput(raw, 254);
+    setEmail(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, email: filtered.rejectionReason }));
+    } else if (touched.email) {
+      setFieldErrors((prev) => ({ ...prev, email: validateEmail(filtered.value) }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, email: "" }));
+    }
+  };
+
+  const handlePhoneChange = (raw: string) => {
+    const filtered = filterPhoneInput(raw, 30);
+    setPhone(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, phone: filtered.rejectionReason }));
+    } else if (touched.phone) {
+      setFieldErrors((prev) => ({ ...prev, phone: validatePhone(filtered.value) }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, phone: "" }));
+    }
+  };
+
+  const handleMotivationChange = (raw: string) => {
+    const filtered = filterSafeTextInput(raw, 500, { allowNewlines: true });
+    setMotivation(filtered.value);
+    if (filtered.rejectionReason) {
+      setFieldErrors((prev) => ({ ...prev, motivation: filtered.rejectionReason }));
+    } else if (touched.motivation) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        motivation: validateBoundedText(filtered.value, "La motivación", 1, 500, false),
+      }));
+    } else {
+      setFieldErrors((prev) => ({ ...prev, motivation: "" }));
+    }
+  };
+
   const submitApplication = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFeedback("");
 
-    if (!acceptTerms) {
-      setFeedback("Debes confirmar tu compromiso de asistencia para completar la inscripción.");
+    const nameError = validatePersonName(name, "tu nombre completo", 2, 100);
+    const emailError = validateEmail(email);
+    const phoneError = validatePhone(phone);
+    const motivationError = validateBoundedText(motivation, "La motivación", 1, 500, false);
+    const termsError = acceptTerms
+      ? ""
+      : "Debes confirmar tu compromiso de asistencia para completar la inscripción.";
+
+    setTouched({ name: true, email: true, phone: true, motivation: true });
+    setFieldErrors({
+      name: nameError,
+      email: emailError,
+      phone: phoneError,
+      motivation: motivationError,
+      acceptTerms: termsError,
+    });
+
+    if (nameError || emailError || phoneError || motivationError || termsError) {
+      setFeedback("Revisa las alertas en los campos marcados antes de enviar.");
       return;
     }
 
@@ -54,6 +145,9 @@ export function WorkshopDialog({
             workshopId: workshop.id,
             name: name.trim(),
             email: email.trim(),
+            ...(phone.trim() ? { phone: phone.trim() } : {}),
+            experienceLevel,
+            ...(motivation.trim() ? { motivation: motivation.trim() } : {}),
           }),
         },
       );
@@ -215,7 +309,7 @@ export function WorkshopDialog({
             )}
 
             {/* Formulario de Registro */}
-            <form className="workshop-form-pro" onSubmit={(event) => void submitApplication(event)}>
+            <form className="workshop-form-pro" noValidate onSubmit={(event) => void submitApplication(event)}>
               <div className="workshop-form-section-title">
                 <span>1. Datos del postulante</span>
               </div>
@@ -238,10 +332,19 @@ export function WorkshopDialog({
                       placeholder="Ej. Valeria Gómez Salazar"
                       required
                       value={name}
-                      onChange={(event) => setName(event.target.value)}
+                      aria-invalid={Boolean(fieldErrors.name)}
+                      aria-describedby={fieldErrors.name ? "ws-name-alert" : undefined}
+                      onChange={(event) => handleNameChange(event.target.value)}
+                      onBlur={() => {
+                        setTouched((prev) => ({ ...prev, name: true }));
+                        setFieldErrors((prev) => ({ ...prev, name: validatePersonName(name, "tu nombre completo", 2, 100) }));
+                      }}
                       className="workshop-input"
                     />
                   </div>
+                  {fieldErrors.name && (
+                    <p id="ws-name-alert" className="field-alert" role="alert">{fieldErrors.name}</p>
+                  )}
                 </div>
 
                 <div className="workshop-field">
@@ -261,10 +364,19 @@ export function WorkshopDialog({
                       placeholder="nombre@ejemplo.com"
                       required
                       value={email}
-                      onChange={(event) => setEmail(event.target.value)}
+                      aria-invalid={Boolean(fieldErrors.email)}
+                      aria-describedby={fieldErrors.email ? "ws-email-alert" : undefined}
+                      onChange={(event) => handleEmailChange(event.target.value)}
+                      onBlur={() => {
+                        setTouched((prev) => ({ ...prev, email: true }));
+                        setFieldErrors((prev) => ({ ...prev, email: validateEmail(email) }));
+                      }}
                       className="workshop-input"
                     />
                   </div>
+                  {fieldErrors.email && (
+                    <p id="ws-email-alert" className="field-alert" role="alert">{fieldErrors.email}</p>
+                  )}
                 </div>
               </div>
 
@@ -281,12 +393,22 @@ export function WorkshopDialog({
                       id="ws-phone"
                       type="tel"
                       inputMode="tel"
+                      maxLength={30}
                       placeholder="Ej. +591 70000000"
                       value={phone}
-                      onChange={(event) => setPhone(event.target.value)}
+                      aria-invalid={Boolean(fieldErrors.phone)}
+                      aria-describedby={fieldErrors.phone ? "ws-phone-alert" : undefined}
+                      onChange={(event) => handlePhoneChange(event.target.value)}
+                      onBlur={() => {
+                        setTouched((prev) => ({ ...prev, phone: true }));
+                        setFieldErrors((prev) => ({ ...prev, phone: validatePhone(phone) }));
+                      }}
                       className="workshop-input"
                     />
                   </div>
+                  {fieldErrors.phone && (
+                    <p id="ws-phone-alert" className="field-alert" role="alert">{fieldErrors.phone}</p>
+                  )}
                 </div>
 
                 <div className="workshop-field">
@@ -325,23 +447,50 @@ export function WorkshopDialog({
                   maxLength={500}
                   placeholder="Cuéntanos brevemente qué te inspira o qué deseas aprender en este ciclo..."
                   value={motivation}
-                  onChange={(event) => setMotivation(event.target.value)}
+                  aria-invalid={Boolean(fieldErrors.motivation)}
+                  aria-describedby={fieldErrors.motivation ? "ws-motivation-alert" : undefined}
+                  onChange={(event) => handleMotivationChange(event.target.value)}
+                  onBlur={() => {
+                    setTouched((prev) => ({ ...prev, motivation: true }));
+                    setFieldErrors((prev) => ({
+                      ...prev,
+                      motivation: validateBoundedText(motivation, "La motivación", 1, 500, false),
+                    }));
+                  }}
                   className="workshop-input workshop-textarea"
                 />
+                {fieldErrors.motivation && (
+                  <p id="ws-motivation-alert" className="field-alert" role="alert">{fieldErrors.motivation}</p>
+                )}
               </div>
 
               {/* Casilla de compromiso */}
-              <label className="workshop-terms-checkbox">
-                <input
-                  type="checkbox"
-                  checked={acceptTerms}
-                  onChange={(event) => setAcceptTerms(event.target.checked)}
-                  required
-                />
-                <span className="workshop-terms-text">
-                  Confirmo mi disponibilidad para el horario establecido ({workshop.schedule}) y me comprometo a participar activamente en las sesiones del taller.
-                </span>
-              </label>
+              <div className="workshop-field">
+                <label className="workshop-terms-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={acceptTerms}
+                    aria-invalid={Boolean(fieldErrors.acceptTerms)}
+                    onChange={(event) => {
+                      const checked = event.target.checked;
+                      setAcceptTerms(checked);
+                      setFieldErrors((prev) => ({
+                        ...prev,
+                        acceptTerms: checked
+                          ? ""
+                          : "Debes confirmar tu compromiso de asistencia para completar la inscripción.",
+                      }));
+                    }}
+                    required
+                  />
+                  <span className="workshop-terms-text">
+                    Confirmo mi disponibilidad para el horario establecido ({workshop.schedule}) y me comprometo a participar activamente en las sesiones del taller.
+                  </span>
+                </label>
+                {fieldErrors.acceptTerms && (
+                  <p className="field-alert" role="alert">{fieldErrors.acceptTerms}</p>
+                )}
+              </div>
 
               {/* Mensaje de error/feedback si ocurre */}
               {feedback && (
